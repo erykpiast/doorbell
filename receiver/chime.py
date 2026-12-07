@@ -6,6 +6,8 @@ patterns. The defaults:
   DOORBELL_SERIES_GAP seconds ago.
 - The Nth press of a series plays the Nth sound of DOORBELL_SOUNDS. Later
   presses play the last sound. A new press stops the current sound.
+- A press less than DOORBELL_DEBOUNCE seconds after a release continues that
+  press. It plays no new sound. One real press can have a gap between frames.
 - While the button stays pressed, the sound repeats, for at most
   DOORBELL_MAX_HOLD seconds.
 """
@@ -21,24 +23,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SOUNDS = os.environ.get('DOORBELL_SOUNDS', 'chime.wav,melody.wav').split(',')
 SERIES_GAP = float(os.environ.get('DOORBELL_SERIES_GAP', '10'))  # s
 MAX_HOLD = float(os.environ.get('DOORBELL_MAX_HOLD', '30'))       # s
+DEBOUNCE = float(os.environ.get('DOORBELL_DEBOUNCE', '2'))        # s
 
 
 class Series:
     """Press history of one visitor: presses close together in time."""
 
-    def __init__(self, gap):
+    def __init__(self, gap, debounce=DEBOUNCE):
         self.gap = gap
+        self.debounce = debounce
         self.count = 0              # presses in the current series
         self.held = False
         self.pressed_at = None      # monotonic time of the current press
         self.last_release = None    # event time of the last release
 
     def press(self, t):
+        """Return False when the press only continues the previous one."""
+        if self.last_release is not None and t - self.last_release < self.debounce:
+            self.held = True
+            return False
         if self.last_release is None or t - self.last_release > self.gap:
             self.count = 0
         self.count += 1
         self.held = True
         self.pressed_at = time.monotonic()
+        return True
 
     def release(self, t):
         self.held = False
@@ -118,7 +127,9 @@ def main():
         if kind == 'hello':
             series.reset(event['pressed'])
         elif kind == 'press':
-            series.press(event['time'])
+            if not series.press(event['time']):
+                print("chime: press continues the last one, no new sound", flush=True)
+                continue
             sound = choose_sound(series)
             print(f"chime: press #{series.count}, playing {sound}", flush=True)
             player.play(os.path.join(HERE, sound), repeat_while=still_held)
