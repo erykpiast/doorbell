@@ -5,6 +5,8 @@ import lgpio
 import time
 import threading
 import os
+import logging
+from logging.handlers import RotatingFileHandler
 from collections import deque
 
 from events import EventServer
@@ -18,14 +20,26 @@ TOL      = 0.6
 
 RELEASED_AFTER = 0.5  # s without a decoded frame
 
+# The only code the sender transmits. Noise decodes as 0x000000 and other
+# patterns; every other code is ignored.
+EXPECTED_CODE = 0xA55A5A
+
 LOG_FILE = os.path.expanduser('~/doorbell.log')
+LOG_MAX_BYTES = 2_000_000  # rotate at 2 MB, keep 5 old files: 12 MB at most
+LOG_BACKUPS = 5
+DIAG_EVERY = 60            # s between the edge-count and raw-frame diagnostics
+
+file_log = logging.getLogger('doorbell')
+file_log.setLevel(logging.INFO)
+file_log.propagate = False
+_handler = RotatingFileHandler(LOG_FILE, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS)
+_handler.setFormatter(logging.Formatter('%(asctime)s  %(message)s', '%H:%M:%S'))
+file_log.addHandler(_handler)
 
 def log(msg, echo=True):
-    line = f"{time.strftime('%H:%M:%S')}  {msg}"
-    with open(LOG_FILE, 'a') as f:
-        f.write(line + '\n')
+    file_log.info(msg)
     if echo:
-        print(line, flush=True)
+        print(f"{time.strftime('%H:%M:%S')}  {msg}", flush=True)
 
 def in_range(val, target):
     return target * (1 - TOL) < val < target * (1 + TOL)
@@ -98,7 +112,10 @@ try:
         snapshot = list(pulses)
         if len(snapshot) >= 50:
             code = decode(snapshot)
-            if code is not None:
+            if code is not None and code != EXPECTED_CODE:
+                pulses.clear()
+                log(f"rejected code=0x{code:06X}", echo=False)
+            elif code is not None:
                 last_signal_time = now
                 pulses.clear()
                 log(f"decoded code=0x{code:06X} ({code})", echo=False)
@@ -117,7 +134,7 @@ try:
             pressed_code = None
 
         # periodic diagnostic so we can see the poller is alive
-        if now - last_diag > 1.0:
+        if now - last_diag > DIAG_EVERY:
             last_diag = now
             if pressed_code is None:
                 log(f"edges={edge_count[0]} buf={len(snapshot)}", echo=False)
